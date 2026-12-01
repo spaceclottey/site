@@ -1,0 +1,131 @@
+<!doctype html><meta charset="utf-8"><meta name="robots" content="noindex">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Suggested times</title>
+<body style="margin:0;background:#fafafa"><script>/* Cal Times: suggests 3 meeting windows from Space's cal.com availability.
+   Used two ways: as a bookmarklet (built by build.py) and inside helper.html. */
+(function () {
+  var CFG = {
+    user: 'spaceclottey',
+    event: 'meetingwithspace',
+    duration: 30,
+    homeTZ: 'America/New_York',
+    dayStart: 10, dayEnd: 18,      // only suggest times inside these home-TZ hours
+    theirStart: 9, theirEnd: 19,   // ...and inside these hours for the recipient's time zone
+    minLeadHours: 18,              // nothing sooner than this
+    lookaheadDays: 12,
+    helperURL: 'https://spaceclottey.com/times.html'
+  };
+  var ZONES = [
+    ['America/New_York', 'ET'], ['America/Chicago', 'CT'], ['America/Los_Angeles', 'PT'],
+    ['Europe/London', 'UK'], ['Europe/Berlin', 'CET']
+  ];
+  var ID = 'caltimes-overlay';
+  var old = document.getElementById(ID); if (old) { old.remove(); return; }
+
+  function ymd(d) { return d.toISOString().slice(0, 10); }
+  function parts(d, tz) {
+    var o = {}; new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric',
+      hour: 'numeric', minute: '2-digit', hour12: true }).formatToParts(d).forEach(function (p) { o[p.type] = p.value; });
+    return o;
+  }
+  function hourIn(d, tz) {
+    var p = new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: 'numeric', hourCycle: 'h23' }).formatToParts(d);
+    var h = 0, m = 0; p.forEach(function (x) { if (x.type === 'hour') h = +x.value; if (x.type === 'minute') m = +x.value; });
+    return h + m / 60;
+  }
+  function dayKey(d, tz) { var p = parts(d, tz); return p.weekday + ' ' + p.month + ' ' + p.day; }
+  function tm(d, tz) { var p = parts(d, tz); return p.hour + (p.minute === '00' ? '' : ':' + p.minute) + p.dayPeriod.toLowerCase(); }
+
+  function windows(starts) {
+    var step = CFG.duration * 60000, now = Date.now(), lead = CFG.minLeadHours * 3600000, out = [], cur = null;
+    starts.map(function (s) { return new Date(s); })
+      .filter(function (d) {
+        var h = hourIn(d, CFG.homeTZ), t = hourIn(d, st.tz), len = CFG.duration / 60;
+        return d - now >= lead && h >= CFG.dayStart && h + len <= CFG.dayEnd &&
+          (st.tz === CFG.homeTZ || (t >= CFG.theirStart && t + len <= CFG.theirEnd));
+      })
+      .sort(function (a, b) { return a - b; })
+      .forEach(function (d) {
+        if (cur && d - cur.end === 0 && dayKey(d, CFG.homeTZ) === cur.day) { cur.end = new Date(+d + step); }
+        else { cur = { start: d, end: new Date(+d + step), day: dayKey(d, CFG.homeTZ) }; out.push(cur); }
+      });
+    return out;
+  }
+  // Pick n windows on different days: prefer longer windows and earlier days, skip weekends if weekdays exist.
+  function pick(ws, n, skip) {
+    var byDay = {}, days = [];
+    ws.forEach(function (w) { if (!byDay[w.day]) { byDay[w.day] = []; days.push(w.day); } byDay[w.day].push(w); });
+    var wk = days.filter(function (d) { return !/^(Sat|Sun)/.test(d); });
+    if (wk.length >= n) days = wk;
+    var best = days.map(function (d) {
+      return byDay[d].slice().sort(function (a, b) { return (b.end - b.start) - (a.end - a.start) || a.start - b.start; })[0];
+    });
+    best = best.slice(skip).concat(best.slice(0, skip));
+    // spread: take every k-th day so suggestions aren't all back-to-back
+    var k = Math.max(1, Math.floor(best.length / n)), sel = [];
+    for (var i = 0; i < best.length && sel.length < n; i += k) sel.push(best[i]);
+    for (i = 0; i < best.length && sel.length < n; i++) if (sel.indexOf(best[i]) < 0) sel.push(best[i]);
+    return sel.sort(function (a, b) { return a.start - b.start; });
+  }
+  function fmt(w, tz, label) {
+    var p = parts(w.start, CFG.homeTZ), mins = (w.end - w.start) / 60000, one = mins <= CFG.duration;
+    var head = p.weekday + ', ' + p.month + ' ' + p.day;
+    var rng = function (z) { return one ? tm(w.start, z) : tm(w.start, z) + '–' + tm(w.end, z); };
+    var pre = one ? 'at ' : 'anytime ';
+    if (!st.showTZ) return head + ', ' + pre + rng(tz);
+    return head + ', ' + pre + rng(CFG.homeTZ) + ' ET' + (tz === CFG.homeTZ ? '' : ' (' + rng(tz) + ' ' + label + ')');
+  }
+
+  var st = { raw: [], ws: [], skip: 0, tz: CFG.homeTZ, label: 'ET', intro: true, showTZ: true };
+  function text() {
+    var sel = pick(st.ws, 3, st.skip);
+    if (!sel.length) return 'No free times found in the next ' + CFG.lookaheadDays + ' days.';
+    var lines = sel.map(function (w) { return '- ' + fmt(w, st.tz, st.label); }).join('\n');
+    return st.intro ? 'Would any of these work for you?\n' + lines + '\nHappy to work around your schedule if none of these suit.' : lines;
+  }
+
+  var box = document.createElement('div'); box.id = ID;
+  box.style.cssText = 'position:fixed;z-index:2147483647;top:16px;right:16px;width:380px;background:#fff;color:#111;' +
+    'font:14px/1.4 -apple-system,system-ui,sans-serif;border:1px solid #ccc;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);padding:12px';
+  box.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">' +
+    '<b>Suggested times</b><span data-x style="cursor:pointer;font-size:18px;padding:0 4px">×</span></div>' +
+    '<textarea data-t style="width:100%;height:120px;box-sizing:border-box;font:13px/1.4 inherit;border:1px solid #ddd;border-radius:6px;padding:6px">Loading your cal.com availability…</textarea>' +
+    '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px;align-items:center">' +
+    '<button data-c>Copy</button><button data-s>Other options</button>' +
+    '<select data-z>' + ZONES.map(function (z) { return '<option value="' + z[0] + '|' + z[1] + '">' + z[1] + '</option>'; }).join('') + '</select>' +
+    '<label style="font-size:12px"><input type="checkbox" data-i checked> intro line</label>' +
+    '<label style="font-size:12px"><input type="checkbox" data-w checked> show time zone</label>' +
+    '<span data-m style="font-size:12px;color:#080"></span></div>';
+  box.querySelectorAll('button,select').forEach(function (b) { b.style.cssText = 'font:13px inherit;padding:4px 10px;border:1px solid #bbb;border-radius:6px;background:#f6f6f6;color:#111;cursor:pointer'; });
+  document.body.appendChild(box);
+  var q = function (s) { return box.querySelector('[data-' + s + ']'); };
+  function render() { q('t').value = text(); }
+  function copy(msg) {
+    var t = q('t'); t.select();
+    (navigator.clipboard ? navigator.clipboard.writeText(t.value) : Promise.reject()).catch(function () { document.execCommand('copy'); })
+      .then(function () { q('m').textContent = msg || 'Copied'; setTimeout(function () { q('m').textContent = ''; }, 1500); });
+  }
+  q('x').onclick = function () { box.remove(); };
+  q('c').onclick = function () { copy(); };
+  q('s').onclick = function () { st.skip++; render(); copy('Copied new options'); };
+  q('z').onchange = function (e) {
+    var v = e.target.value.split('|'); st.tz = v[0]; st.label = v[1]; st.skip = 0; st.ws = windows(st.raw); render(); copy();
+  };
+  q('i').onchange = function (e) { st.intro = e.target.checked; render(); copy(); };
+  q('w').onchange = function (e) { st.showTZ = e.target.checked; render(); copy(); };
+
+  var now = new Date(), end = new Date(+now + CFG.lookaheadDays * 86400000);
+  var url = 'https://api.cal.com/v2/slots?eventTypeSlug=' + CFG.event + '&username=' + CFG.user + '&duration=' + CFG.duration +
+    '&start=' + ymd(now) + '&end=' + ymd(end) + '&timeZone=' + encodeURIComponent(CFG.homeTZ);
+  fetch(url, { headers: { 'cal-api-version': '2024-09-04' } })
+    .then(function (r) { if (!r.ok) throw new Error('cal.com ' + r.status); return r.json(); })
+    .then(function (j) {
+      var s = []; Object.keys(j.data || {}).forEach(function (k) { j.data[k].forEach(function (x) { s.push(x.start); }); });
+      st.raw = s; st.ws = windows(s); render(); copy('Copied to clipboard');
+    })
+    .catch(function (e) {
+      if (location.href.indexOf(CFG.helperURL) === 0) { q('t').value = 'Could not reach cal.com: ' + e.message; return; }
+      // This site blocks requests to cal.com, so open the helper page instead.
+      box.remove(); window.open(CFG.helperURL, 'caltimes', 'width=440,height=330');
+    });
+})();
+</script>
